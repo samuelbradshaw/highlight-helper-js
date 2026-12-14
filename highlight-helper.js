@@ -205,9 +205,13 @@
         }
       }
 
-      // Mitigate a bug in Chrome (desktop and Android) where dragging a selection past the viewport edge jumps to everything before or after the selection anchor
-      if (this._previousSelectionRange && selection.focusNode.nodeType !== Node.TEXT_NODE) {
-        return this._restorePreviousSelectionRange();
+      // Mitigate Chrome bugs where the browser moves a selection endpoint the user isn't dragging:
+      // 1. (Desktop and Android) Dragging a selection past the viewport edge jumps to everything before or after the selection anchor.
+      // 2. (Android) When a native selection handle drag begins with the other handle offscreen, the selection anchor jumps to the wrong text.
+      if (this._previousSelectionRange && selection.type !== 'None') {
+        const nativeDragDirection = this._getNativeDragDirection(selection, this._previousSelectionRange);
+        if (nativeDragDirection) this._previousSelectionDirection = nativeDragDirection;
+        if (nativeDragDirection || selection.focusNode.nodeType !== Node.TEXT_NODE) return this._restorePreviousSelectionRange();
       }
 
       // If the user taps away or creates a new selection range outside of the previous selection range, deactivate any active highlights (but don't clear the selection range that was just created)
@@ -358,7 +362,12 @@
         const selectionRange = selection.getRangeAt(0);
         const rangesMatch = _rangesEqual(selectionRange, adjustedSelectionRange);
         if (!rangesMatch) {
-          selection.setBaseAndExtent(adjustedSelectionRange.startContainer, adjustedSelectionRange.startOffset, adjustedSelectionRange.endContainer, adjustedSelectionRange.endOffset);
+          // Treat the snapped range as the previous range, so the resulting selectionchange isn't mistaken for the browser moving an endpoint
+          this._previousSelectionRange = adjustedSelectionRange.cloneRange();
+          // Keep the selection direction so the focus stays on the boundary the user was dragging
+          const isBackward = selection.anchorNode === selectionRange.endContainer && selection.anchorOffset === selectionRange.endOffset;
+          this._previousSelectionDirection = isBackward ? 'backward' : 'forward';
+          this._restorePreviousSelectionRange();
         }
       }
       this._tapResult = null;
@@ -1730,6 +1739,45 @@
     } else {
       selection.setBaseAndExtent(this._previousSelectionRange.endContainer, this._previousSelectionRange.endOffset, this._previousSelectionRange.startContainer, this._previousSelectionRange.startOffset);
     }
+  }
+
+  // When an Android Chrome native handle drag begins, Chrome reselects from the screen position of the stationary handle (as the anchor) to the dragged handle (as the focus). If the stationary handle is offscreen, that hit-test lands on the wrong text, which can cause the stationary handle to move and change the selection. This returns the drag direction so it so the selection direction can be restored (or null if it's already correct).
+  Highlighter.prototype._getNativeDragDirection = function (selection, previousRange) {
+    // Native handle drags don't send pointer events to the page, so a pointer that's down means a new selection (e.g. a long press or a mouse drag)
+    const isPointerDown = this._container.dataset.hhPointerDown === 'true';
+    const isTextFocus = selection.focusNode.nodeType === Node.TEXT_NODE;
+    if (this._activeHandle || isPointerDown || (isTextFocus && selection.type !== 'Range')) return null;
+    // Cheap check first: during a normal drag the anchor stays on a previous boundary
+    const start = { node: previousRange.startContainer, offset: previousRange.startOffset };
+    const end = { node: previousRange.endContainer, offset: previousRange.endOffset };
+    const isAnchorAt = (boundary) => selection.anchorNode === boundary.node && selection.anchorOffset === boundary.offset;
+    if (isAnchorAt(start) || isAnchorAt(end)) return null;
+
+    // A native drag can only be moving a visible handle, so exactly one previous boundary must be offscreen
+    const startRect = this._getBoundaryRect(start.node, start.offset);
+    const endRect = this._getBoundaryRect(end.node, end.offset);
+    const isOffscreen = (rect) => rect.bottom < 0 || rect.top > globalThis.innerHeight;
+    const startOffscreen = isOffscreen(startRect);
+    if (startOffscreen === isOffscreen(endRect)) return null;
+    const draggedRect = startOffscreen ? endRect : startRect;
+
+    // The focus must still be on the dragged handle (a non-text focus has no usable position, so accept it)
+    if (isTextFocus) {
+      const focusRect = this._getBoundaryRect(selection.focusNode, selection.focusOffset);
+      const maxFocusDistance = Math.max(draggedRect.height, focusRect.height) * 3;
+      if (Math.abs(focusRect.top - draggedRect.top) > maxFocusDistance) return null;
+    }
+    return startOffscreen ? 'forward' : 'backward';
+  }
+
+  // Get the client rect of a boundary point (or of its element, if the collapsed range has an empty rect, e.g. at the start of a text node)
+  Highlighter.prototype._getBoundaryRect = function (node, offset) {
+    const caret = document.createRange();
+    caret.setStart(node, offset);
+    caret.collapse(true);
+    const rect = caret.getBoundingClientRect();
+    if (rect.height) return rect;
+    return (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement).getBoundingClientRect();
   }
 
   // Fix highlight range if the DOM changed and made the previous highlight range invalid

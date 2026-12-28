@@ -228,6 +228,7 @@
       if (selection.type === 'Range') {
         // Clear tap result (prevents hh:tap event from being sent when long-pressing or dragging to select text)
         this._tapResult = null;
+        this._unsentTap = null;
 
         if (selectionInThisContainer) {
           if (this._activeHighlightId) {
@@ -248,6 +249,8 @@
 
     // Pointer down in container
     const respondToPointerDown = (event) => {
+      this._unsentTap = null;
+
       // Ignore a mouse press shortly after a cancelled touch. Long-pressing a link in iOS Safari cancels the touch, then sends a mouse press with no pointerup after it.
       if (event.pointerType === 'mouse' && this._touchCancelTime && event.timeStamp - this._touchCancelTime < 1000) return;
 
@@ -297,6 +300,7 @@
       }
 
       this._tapResult = this._checkForTapTargets(event, this._pointerDownTargets);
+      this._unsentTap = this._tapResult;
     }
     this._container.addEventListener('pointerdown', (event) => respondToPointerDown(event), { signal: this._controller.signal });
 
@@ -306,6 +310,7 @@
       // Deactivate highlights and cancel the tap on double-click (see double-tap comment in pointerdown event)
       if (this._pointerType === 'mouse' && !_isSecondaryClick(event) && event.detail > 1) {
         this._tapResult = null;
+        this._unsentTap = null;
         this.deactivateHighlights();
       }
     }
@@ -345,6 +350,7 @@
     const respondToPointerUp = (event, isLongPress = false) => {
       if (this._tapResult) {
         this._tapResult.isLongPress = isLongPress;
+        if (!isLongPress) this._unsentTap = null;
         this._container.dispatchEvent(new CustomEvent('hh:tap', { detail: this._tapResult, }));
       }
     }
@@ -417,13 +423,19 @@
     // Hyperlink click (one listener for the container, so links added after setup are included)
     this._container.addEventListener('click', (event) => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (!this._getHyperlinkElement(event.target)) return;
-      this.deactivateHighlights();
+      const isHyperlinkClick = !!this._getHyperlinkElement(event.target);
+      if (isHyperlinkClick) this.deactivateHighlights();
       // Keyboard and screen reader clicks (and activateHyperlink()) have a detail of 0. They target the link directly, so the browser can open it.
       if (event.detail === 0) return;
       // If a highlight (or its wrapper) overlaps the link where the press started, the app decides what to do in response to the hh:tap event
       const targets = this._pointerDownTargets;
-      if (targets?.highlights.length > 0 || targets?.wrappers.length > 0) event.preventDefault();
+      if (isHyperlinkClick && (targets?.highlights.length > 0 || targets?.wrappers.length > 0)) event.preventDefault();
+      // A click means the browser treated the press as a tap, so send hh:tap if it hasn't been sent. This happens when iOS Safari cancels the touch during a slow tap on a link, or when the press is longer than longPressTimeout but shorter than the system's long-press duration.
+      if (this._unsentTap) {
+        const tapResult = { ...this._unsentTap, isLongPress: false };
+        this._unsentTap = null;
+        this._container.dispatchEvent(new CustomEvent('hh:tap', { detail: tapResult }));
+      }
     }, { signal: this._controller.signal });
 
     // Container resize (debounced)

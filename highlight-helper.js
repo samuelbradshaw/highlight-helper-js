@@ -290,10 +290,11 @@
         // Save every tap (including double-taps), so each tap is compared to the one before it, like the browser's click count
         this._lastTouch = { time: event.timeStamp, x: event.clientX, y: event.clientY };
         if (isDoubleTap) return this.deactivateHighlights();
-      }
 
-      // Trigger a long-press event if the user doesn't lift their finger within the specified time
-      if (options.longPressTimeout) this._longPressTimeoutId = setTimeout(() => respondToLongPress(event), options.longPressTimeout);
+        // Trigger a long-press event if the user doesn't lift their finger or pen within the specified time
+        // This doesn't apply to a mouse, which has no long-press gesture. The browser sends the same click however long the button is held, so hh:tap does too.
+        if (options.longPressTimeout) this._longPressTimeoutId = setTimeout(() => respondToLongPress(event), options.longPressTimeout);
+      }
 
       this._tapResult = this._checkForTapTargets(event, this._pointerDownTargets);
     }
@@ -305,7 +306,6 @@
       // Deactivate highlights and cancel the tap on double-click (see double-tap comment in pointerdown event)
       if (this._pointerType === 'mouse' && !_isSecondaryClick(event) && event.detail > 1) {
         this._tapResult = null;
-        this._longPressTimeoutId = clearTimeout(this._longPressTimeoutId);
         this.deactivateHighlights();
       }
     }
